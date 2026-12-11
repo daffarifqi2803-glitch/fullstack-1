@@ -94,19 +94,19 @@ def main() -> None:
         "2. Architecture & Tech Stack",
         [
             "Backend: Python 3.13 + FastAPI + Pydantic v2 + Uvicorn.",
-            "Database: SQLite3 with relational tables (articles, tags, article_tags, meta) and foreign key cascades.",
-            "Frontend: Responsive HTML5 / CSS3 / Vanilla JS master-detail UI served by FastAPI.",
-            "Testing: Pytest live-server integration suite using HTTP + SQLite persistence checks.",
+            "Database & Auth: Supabase (PostgreSQL + PostgREST + Supabase Auth + RLS) with SQLite fallback for offline tests.",
+            "Frontend: Responsive HTML5 / CSS3 / Vanilla JS Help Center UI served by FastAPI.",
+            "Testing: Pytest live-server integration suite (4/4 passing).",
         ],
     )
     add_bullet_slide(
         prs,
         "3. Key Features Implemented",
         [
-            "Tagged Article Authoring: Create, edit, publish/unpublish (draft vs published), and delete articles with 1–8 normalized tags.",
-            "Published Search & Tag Filters: Full-text search across title, summary, content, author, and tags combined with clickable tag chips.",
-            "Role-Based Access Control: Simulated Reader (read/search published only) vs Editor (full authoring & draft visibility) enforced in UI and API (X-User-Role).",
-            "Dual-Side Validation & Empty States: Client inline errors + server 422 responses; intentional empty states persist across reloads.",
+            "Tagged Article Authoring: Create, edit, publish/unpublish (draft vs published), and delete articles with 1–8 normalized tags (PostgreSQL text[]).",
+            "Published Search & Tag Filters: Full-text search across title, summary, content, author, and tags combined with clickable #tag filter chips.",
+            "Role-Based Access & Supabase Auth: Reader views/searches published content only (403 on drafts/writes); Editor requires Supabase Auth login (401 without valid Bearer token).",
+            "Dual-Side Validation & Empty States: Client inline errors + server 422 responses; conditional summary display; persistent empty states.",
         ],
     )
     add_bullet_slide(

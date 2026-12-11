@@ -106,14 +106,14 @@ class SupabaseStore:
         )
         return ArticleOut(
             id=row["id"],
-            title=row["title"],
-            summary=row["summary"],
-            content=row["content"],
+            title=row.get("title") or "Untitled",
+            summary=row.get("summary") or "",
+            content=row.get("content") or "",
             tags=tags,
-            status=row["status"],
-            author_name=row["author_name"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
+            status=row.get("status") or "published",
+            author_name=row.get("author_name") or "Unknown",
+            created_at=row.get("created_at") or "",
+            updated_at=row.get("updated_at") or "",
         )
 
     def _sync_tags(self, article_id: int, tags: list[str]) -> None:

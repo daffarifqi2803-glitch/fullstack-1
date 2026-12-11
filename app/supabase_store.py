@@ -18,29 +18,49 @@ class SupabaseStore:
         self.publishable_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
         self.secret_key = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
 
+    def _is_placeholder(self, value: str) -> bool:
+        return (
+            not value
+            or value.endswith("...")
+            or value.startswith("YOUR_")
+            or "••••" in value
+        )
+
     def _headers(self, write: bool = False) -> dict[str, str]:
         if not self.base_url:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="SUPABASE_URL is not configured.",
             )
-        key = self.secret_key if write else (self.secret_key or self.publishable_key)
-        if write and not self.secret_key:
+        has_secret = not self._is_placeholder(self.secret_key)
+        has_pub = not self._is_placeholder(self.publishable_key)
+
+        if write and not has_secret:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="SUPABASE_SECRET_KEY is required in .env for Editor write operations.",
+                detail=(
+                    "SUPABASE_SECRET_KEY in .env is missing or still a placeholder. "
+                    "Paste your real secret key from Supabase Dashboard -> Project Settings -> API Keys."
+                ),
             )
-        if not key:
+
+        key = self.secret_key if (write or has_secret) else self.publishable_key
+        if not key or self._is_placeholder(key):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Supabase API key is missing in .env.",
             )
-        return {
+
+        headers = {
             "apikey": key,
-            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        # Legacy JWT keys (anon/service_role) require Authorization: Bearer <jwt>;
+        # new sb_publishable_* / sb_secret_* keys use the apikey header only.
+        if key.count(".") == 2:
+            headers["Authorization"] = f"Bearer {key}"
+        return headers
 
     def _request(
         self,

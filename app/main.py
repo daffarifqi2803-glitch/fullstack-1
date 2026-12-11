@@ -7,22 +7,27 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.config import get_storage_backend, load_dotenv
 from app.database import get_connection, init_db, seed_sample_articles, sync_article_tags
 from app.schemas import ArticleCreate, ArticleOut, ArticleUpdate, TagOut
+from app.supabase_store import SupabaseStore
+
+load_dotenv()
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db()
+    if get_storage_backend() == "sqlite":
+        init_db()
     yield
 
 
 app = FastAPI(
     title="Northstar Knowledge Base API",
     description="Standalone prototype for creating tagged articles and searching published content.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -87,7 +92,11 @@ def serve_index():
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "service": "northstar-knowledge-base"}
+    return {
+        "status": "ok",
+        "service": "northstar-knowledge-base",
+        "storage": get_storage_backend(),
+    }
 
 
 @app.get("/api/tags", response_model=list[TagOut])
@@ -102,6 +111,9 @@ def list_tags(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only editors can view tags for draft or all articles.",
         )
+
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().list_tags(status_filter)
 
     with get_connection() as conn:
         if status_filter == "all":
@@ -145,6 +157,9 @@ def list_articles(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Reader role can only search and view published articles.",
         )
+
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().list_articles(q=q, tag=tag, status_filter=status_filter)
 
     query_text = q.strip().lower()
     tag_text = tag.strip().lower()
@@ -198,6 +213,9 @@ def get_article(
     article_id: int,
     role: Literal["reader", "editor"] = Depends(get_current_role),
 ):
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().get_article(article_id, role=role)
+
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM articles WHERE id = ?", (article_id,)
@@ -219,6 +237,9 @@ def get_article(
     dependencies=[Depends(require_editor)],
 )
 def create_article(payload: ArticleCreate):
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().create_article(payload)
+
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
         cursor = conn.execute(
@@ -250,6 +271,9 @@ def create_article(payload: ArticleCreate):
     dependencies=[Depends(require_editor)],
 )
 def update_article(article_id: int, payload: ArticleUpdate):
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().update_article(article_id, payload)
+
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(
@@ -295,6 +319,10 @@ def update_article(article_id: int, payload: ArticleUpdate):
     dependencies=[Depends(require_editor)],
 )
 def delete_article(article_id: int):
+    if get_storage_backend() == "supabase":
+        SupabaseStore().delete_article(article_id)
+        return None
+
     with get_connection() as conn:
         existing = conn.execute(
             "SELECT id FROM articles WHERE id = ?", (article_id,)
@@ -314,6 +342,9 @@ def delete_article(article_id: int):
     dependencies=[Depends(require_editor)],
 )
 def reset_seed_data():
+    if get_storage_backend() == "supabase":
+        return SupabaseStore().reset_seed_data()
+
     with get_connection() as conn:
         conn.execute("DELETE FROM article_tags")
         conn.execute("DELETE FROM articles")

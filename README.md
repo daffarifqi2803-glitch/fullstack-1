@@ -15,9 +15,20 @@ Built to satisfy **Assessment FS-014**: **Create tagged articles and search publ
 
 ## Tech Stack
 - **Backend**: Python 3.13, FastAPI, Pydantic v2, Uvicorn
-- **Database**: SQLite3 (relational schema with foreign keys & cascade deletes)
+- **Database**: Supabase (Postgres + PostgREST + RLS) with SQLite fallback (`data/knowledge_base.db`)
 - **Frontend**: HTML5, CSS3, Vanilla JavaScript (served directly by FastAPI)
 - **Testing**: Pytest (live HTTP + SQLite integration tests)
+
+## Supabase Setup
+1. Open your Supabase project Dashboard → **SQL Editor**, paste and run [supabase/schema.sql](supabase/schema.sql) to create `articles`, `tags`, `article_tags`, RLS policies, and synthetic seed rows.
+2. Copy `.env.example` to `.env` (already created locally) and fill in `SUPABASE_SECRET_KEY` from **Project Settings → API Keys**:
+   ```env
+   STORAGE_BACKEND=supabase
+   SUPABASE_URL=https://jpaksyedyviujgkvtgex.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=<your-publishable-key>
+   SUPABASE_SECRET_KEY=<your-secret-key>
+   ```
+   *(If `STORAGE_BACKEND=sqlite`, the app runs offline against local SQLite.)*
 
 ## Quick Start
 

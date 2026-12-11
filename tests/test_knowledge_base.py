@@ -39,6 +39,7 @@ def request_json(base_url: str, method: str, path: str, body=None, role: str = "
 @pytest.fixture()
 def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_kb.db"
+    monkeypatch.setenv("STORAGE_BACKEND", "sqlite")
     monkeypatch.setenv("KB_DB_PATH", str(db_file))
     init_db(db_file)
 

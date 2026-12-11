@@ -1,63 +1,119 @@
-# Northstar Knowledge Base (Assessment FS-014)
+# Northstar Knowledge Base Prototype (Assessment FS-014)
 
-A standalone fullstack knowledge base prototype for a simulated internal environment (**Northstar Labs**).  
-Built to satisfy **Assessment FS-014**: **Create tagged articles and search published content**.
+## Overview
+Northstar Knowledge Base is a standalone fullstack prototype for a simulated internal documentation portal (**Create tagged articles and search published content**). It provides a responsive master-detail web UI served by a FastAPI backend, dual storage support for **Supabase (PostgreSQL + PostgREST + Auth + RLS)** and local **SQLite**, dual-side input validation, and role-based access control (`Reader` vs. `Editor`).
 
-## Features
-- **Tagged Article Creation & Management**: Create, edit, publish/unpublish (`draft` / `published`), and delete articles with normalized tags (`1–8` tags per article).
-- **Published Content Search & Tag Filtering**: Instant search across article titles, summaries, body content, authors, and tags, combined with clickable tag filter chips.
-- **Role-Based Access Control (Simulated)**:
-  - **Reader**: Browse and search `published` articles only. Cannot view drafts or mutate records.
-  - **Editor**: View drafts, create tagged articles, edit, publish/unpublish, delete, and restore sample records.
-  - Enforced on both the UI and backend API (`X-User-Role` header).
-- **Dual-Side Input Validation**: Client-side validation with inline field errors mirrored by strict Pydantic v2 validation (`422 Unprocessable Entity`) on the API.
-- **SQLite Persistence & Empty State**: Relational schema (`articles`, `tags`, `article_tags`, `meta`) stored in `data/knowledge_base.db`. Preserves created, edited, and empty-state records across reloads.
+## Approach
+- **Single-Origin Fullstack**: FastAPI serves both the REST API (`/api/*`) and the static frontend (`/`, `/static/*`) from one server to avoid CORS complexity and keep local execution to a single command.
+- **Pluggable Storage Backend**: `app/config.py` reads `.env` and routes requests via `STORAGE_BACKEND` (`supabase`, `sqlite`, or `auto`):
+  - `SupabaseStore` (`app/supabase_store.py`) communicates with Supabase PostgREST (`/rest/v1/articles`), reading and writing `tags` directly as a PostgreSQL `text[]` array.
+  - `app/database.py` provides an offline SQLite relational store (`articles`, `tags`, `article_tags`, `meta`) for local development and automated `pytest` runs.
+- **Role & Token Enforcement**:
+  - `Reader` mode queries only `status = 'published'` records.
+  - `Editor` mode requires signing in with a Supabase Auth email/password (`POST /api/auth/login`). Every write (`POST`, `PATCH`, `DELETE`, `POST /api/seed/reset`) and draft/all query (`?status=draft`, `?status=all`, or unpublished `GET /api/articles/{id}`) verifies the `Authorization: Bearer <token>` header against Supabase Auth (`/auth/v1/user`) in `app/auth.py`.
 
-## Tech Stack
+## Tools & Stack
 - **Backend**: Python 3.13, FastAPI, Pydantic v2, Uvicorn
-- **Database**: Supabase (Postgres + PostgREST + RLS) with SQLite fallback (`data/knowledge_base.db`)
-- **Frontend**: HTML5, CSS3, Vanilla JavaScript (served directly by FastAPI)
-- **Testing**: Pytest (live HTTP + SQLite integration tests)
+- **Database & Auth**: Supabase (PostgreSQL, PostgREST, Supabase Auth, Row Level Security) and SQLite3 (offline fallback/tests)
+- **Frontend**: HTML5, CSS3, Vanilla JavaScript (`static/index.html`, `static/styles.css`, `static/app.js`)
+- **Testing & Presentation**: Pytest (`tests/test_knowledge_base.py`), `python-pptx` (`scripts/generate_presentation.py`)
 
-## Supabase Setup
-1. Open your Supabase project Dashboard → **SQL Editor**, paste and run [supabase/schema.sql](supabase/schema.sql) to create `articles`, `tags`, `article_tags`, RLS policies, and synthetic seed rows.
-2. Copy `.env.example` to `.env` (already created locally) and fill in `SUPABASE_SECRET_KEY` from **Project Settings → API Keys**:
+## Key Features
+- **Search Published Content & Tag Filtering**: Live debounced search across `title`, `summary`, `content`, `author_name`, and `tags`, combined with clickable `#tag` filter chips (`GET /api/articles`, `GET /api/tags`).
+- **Tagged Article Authoring**: Authenticated Editors can create, edit, publish/unpublish (`published` / `draft`), and delete articles with 1–8 normalized tags (`^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$|^[a-z0-9]{2}$`).
+- **Conditional Summary Display**: Both list cards and the article detail pane automatically hide the summary box when an article has no summary (`null` or empty string).
+- **Dual-Side Input Validation**: Client-side validation in `validateFormClient()` (`static/app.js`) mirrors Pydantic v2 rules in `app/schemas.py` (`422 Unprocessable Entity` on invalid payloads).
+- **Role-Based Access Control**:
+  - `Reader` requests to drafts or write endpoints return `403 Forbidden`.
+  - `Editor` requests without a valid Bearer token return `401 Unauthorized`.
+- **Empty State & Persistence**: Intentional empty states (0 matching results or all articles deleted) render clear recovery actions and persist across reloads.
+
+## Database SQL with RLS (Supabase)
+Run `supabase/schema.sql` in **Supabase Dashboard → SQL Editor**:
+
+```sql
+ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS summary TEXT;
+ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'Alex Rivera';
+ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.articles ALTER COLUMN tags SET DEFAULT '{}';
+
+CREATE INDEX IF NOT EXISTS idx_articles_status ON public.articles(status);
+CREATE INDEX IF NOT EXISTS idx_articles_tags ON public.articles USING GIN (tags);
+
+ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Public can read published articles" ON public.articles;
+CREATE POLICY "Public can read published articles"
+    ON public.articles FOR SELECT
+    TO anon, authenticated
+    USING (status = 'published');
+
+DROP POLICY IF EXISTS "Authenticated editors can read all articles" ON public.articles;
+CREATE POLICY "Authenticated editors can read all articles"
+    ON public.articles FOR SELECT
+    TO authenticated
+    USING (true);
+
+DROP POLICY IF EXISTS "Authenticated editors can insert articles" ON public.articles;
+CREATE POLICY "Authenticated editors can insert articles"
+    ON public.articles FOR INSERT
+    TO authenticated
+    WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Authenticated editors can update articles" ON public.articles;
+CREATE POLICY "Authenticated editors can update articles"
+    ON public.articles FOR UPDATE
+    TO authenticated
+    USING (true)
+    WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Authenticated editors can delete articles" ON public.articles;
+CREATE POLICY "Authenticated editors can delete articles"
+    ON public.articles FOR DELETE
+    TO authenticated
+    USING (true);
+```
+
+## Setup Steps
+1. **Create and activate a Python virtual environment, then install dependencies**:
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+2. **Configure environment variables**:
+   Copy `.env.example` to `.env` and fill in your Supabase project values:
    ```env
    STORAGE_BACKEND=supabase
-   SUPABASE_URL=https://jpaksyedyviujgkvtgex.supabase.co
-   SUPABASE_PUBLISHABLE_KEY=<your-publishable-key>
-   SUPABASE_SECRET_KEY=<your-secret-key>
+   SUPABASE_URL=https://your-project-ref.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=your-supabase-publishable-key
+   SUPABASE_SECRET_KEY=your-supabase-secret-key
    ```
-   *(If `STORAGE_BACKEND=sqlite`, the app runs offline against local SQLite.)*
+   *(Set `STORAGE_BACKEND=sqlite` to run completely offline against `data/knowledge_base.db`.)*
+3. **Prepare Supabase**:
+   - Run the SQL above (or `supabase/schema.sql`) in **Supabase Dashboard → SQL Editor**.
+   - Create at least one user in **Supabase Dashboard → Authentication → Users** for Editor login.
 
-## Quick Start
-
+## How to Run
+Start the FastAPI server:
 ```powershell
-cd c:\crearemindintern
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
+Open `http://127.0.0.1:8000` in your browser (or check `http://127.0.0.1:8000/api/health` to confirm `"storage": "supabase"`).
 
-Then open: `http://127.0.0.1:8000`
-
-### Fresh Setup (if cloning from GitHub)
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-
-## Running Tests
+## Verification & Test Results Checklist
+Run the automated integration suite (`tests/test_knowledge_base.py`, which runs a live Uvicorn server against a temporary SQLite database):
 ```powershell
 .\.venv\Scripts\pytest.exe -v
 ```
 
-## Project Structure
-- `app/main.py` — FastAPI application, RBAC dependency checks, REST endpoints, static file serving
-- `app/database.py` — SQLite connection manager, relational schema, and synthetic seed data
-- `app/schemas.py` — Pydantic v2 request/response models and tag normalization/validation
-- `static/index.html`, `static/styles.css`, `static/app.js` — Responsive master-detail UI
-- `tests/test_knowledge_base.py` — End-to-end API, RBAC, validation, and persistence tests
-- `IMPLEMENTATION_NOTES.md` — Architecture, approach, and verification notes
-- `Northstar_Knowledge_Base_Presentation.pptx` — Submission presentation deck
+Observed results (`4 passed`):
+- [x] `test_seeded_articles_and_role_auth_restrictions` — Verifies 5 seeded published articles are readable in `Reader` mode, `Reader` gets `403` on drafts/writes, and unauthenticated `Editor` requests without a valid Bearer token get `401`.
+- [x] `test_create_tagged_article_and_search_published_content` — Verifies an authenticated `Editor` can create a tagged published article (`201`), tags are normalized, `Reader` search (`?q=`) and tag filtering (`?tag=`) return the record, and the record persists across `init_db` reload.
+- [x] `test_invalid_inputs_are_rejected` — Verifies invalid title, summary, content, author, and tag formats are rejected with `422`.
+- [x] `test_empty_state_persists_after_deleting_all_articles` — Verifies deleting all articles leaves an empty list (`[]`) that persists across `init_db` reload without re-seeding.
+
+Manual UI verification checklist:
+- [ ] Open `http://127.0.0.1:8000` in `Reader` mode and confirm published articles, `#tag` pills, and tag filter chips appear (with summary hidden when empty).
+- [ ] Search by keyword and click a tag chip to filter published articles.
+- [ ] Switch to `Editor` mode, sign in via the Supabase Auth modal, create/edit/publish/delete an article, and refresh the browser to confirm persistence.

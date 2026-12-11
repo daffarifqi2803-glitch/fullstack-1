@@ -38,7 +38,7 @@ def add_title_slide(prs: Presentation) -> None:
     foot_box = slide.shapes.add_textbox(Inches(0.9), Inches(6.2), Inches(11.5), Inches(0.6))
     ftf = foot_box.text_frame
     fp = ftf.paragraphs[0]
-    fp.text = "Simulated Environment • FastAPI + SQLite + Responsive Web UI"
+    fp.text = "Simulated Environment • FastAPI + Supabase + Responsive Web UI"
     fp.font.size = Pt(14)
     fp.font.color.rgb = RGBColor(148, 163, 184)
 

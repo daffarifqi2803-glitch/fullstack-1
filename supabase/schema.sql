@@ -1,6 +1,13 @@
 -- Run this in Supabase Dashboard -> SQL Editor
--- Matches your existing public.articles table (id, title, content, tags text[], status, created_at)
--- and adds optional metadata columns + GIN index + RLS policies.
+
+CREATE TABLE IF NOT EXISTS public.articles (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS summary TEXT;
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'Alex Rivera';
@@ -9,6 +16,11 @@ ALTER TABLE public.articles ALTER COLUMN tags SET DEFAULT '{}';
 
 CREATE INDEX IF NOT EXISTS idx_articles_status ON public.articles(status);
 CREATE INDEX IF NOT EXISTS idx_articles_tags ON public.articles USING GIN (tags);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON public.articles TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.articles TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 
 -- Keep Row Level Security (RLS) enabled
 ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY;

@@ -32,6 +32,15 @@ Northstar Knowledge Base is a standalone fullstack prototype for a simulated int
 Run `supabase/schema.sql` in **Supabase Dashboard → SQL Editor**:
 
 ```sql
+CREATE TABLE IF NOT EXISTS public.articles (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS summary TEXT;
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'Alex Rivera';
 ALTER TABLE public.articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
@@ -39,6 +48,11 @@ ALTER TABLE public.articles ALTER COLUMN tags SET DEFAULT '{}';
 
 CREATE INDEX IF NOT EXISTS idx_articles_status ON public.articles(status);
 CREATE INDEX IF NOT EXISTS idx_articles_tags ON public.articles USING GIN (tags);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON public.articles TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.articles TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 
 ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY;
 
@@ -82,17 +96,18 @@ CREATE POLICY "Authenticated editors can delete articles"
    pip install -r requirements.txt
    ```
 2. **Configure environment variables**:
-   Copy `.env.example` to `.env` and fill in your Supabase project values:
+   Copy `.env.example` to `.env` and fill in your Supabase URL and publishable key (leave `SUPABASE_SECRET_KEY` empty since Editor writes authenticate using the signed-in user's JWT under RLS):
    ```env
    STORAGE_BACKEND=supabase
    SUPABASE_URL=https://your-project-ref.supabase.co
    SUPABASE_PUBLISHABLE_KEY=your-supabase-publishable-key
-   SUPABASE_SECRET_KEY=your-supabase-secret-key
+   SUPABASE_SECRET_KEY=
    ```
    *(Set `STORAGE_BACKEND=sqlite` to run completely offline against `data/knowledge_base.db`.)*
 3. **Prepare Supabase**:
    - Run the SQL above (or `supabase/schema.sql`) in **Supabase Dashboard → SQL Editor**.
-   - Create at least one user in **Supabase Dashboard → Authentication → Users** for Editor login.
+   - In **Supabase Dashboard → Authentication → Sign In / Providers**, disable public sign-ups (**Allow new users to sign up** = OFF) so only invited/admin-created Editors can sign in.
+   - Create an Editor user manually in **Supabase Dashboard → Authentication → Users**.
 
 ## How to Run
 Start the FastAPI server:

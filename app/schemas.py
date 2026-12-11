@@ -34,11 +34,11 @@ def normalize_and_validate_tags(raw_tags: list[str]) -> list[str]:
 
 class ArticleCreate(BaseModel):
     title: str = Field(..., min_length=3, max_length=120)
-    summary: str = Field(..., min_length=10, max_length=300)
+    summary: str = Field(default="", max_length=300)
     content: str = Field(..., min_length=20, max_length=10000)
     tags: list[str] = Field(..., min_length=1, max_length=8)
     status: Literal["draft", "published"] = "published"
-    author_name: str = Field(..., min_length=2, max_length=60)
+    author_name: str = Field(default="Alex Rivera", min_length=2, max_length=60)
 
     @field_validator("title", "summary", "content", "author_name", mode="before")
     @classmethod
@@ -55,7 +55,7 @@ class ArticleCreate(BaseModel):
 
 class ArticleUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=120)
-    summary: str | None = Field(default=None, min_length=10, max_length=300)
+    summary: str | None = Field(default=None, max_length=300)
     content: str | None = Field(default=None, min_length=20, max_length=10000)
     tags: list[str] | None = Field(default=None, min_length=1, max_length=8)
     status: Literal["draft", "published"] | None = None

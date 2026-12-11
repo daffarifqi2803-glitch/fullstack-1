@@ -603,9 +603,9 @@ function validateFormClient() {
     }
   }
 
-  if (summary.length < 10 || summary.length > 300) {
+  if (summary.length > 300) {
     document.getElementById("errorSummary").textContent =
-      "Summary must be between 10 and 300 characters.";
+      "Summary must be at most 300 characters.";
     valid = false;
   }
 

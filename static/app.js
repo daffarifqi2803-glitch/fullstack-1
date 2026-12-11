@@ -1,7 +1,14 @@
 const TAG_REGEX = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$|^[a-z0-9]{2}$/;
 
+const savedToken = localStorage.getItem("kb_auth_token") || "";
+const savedEmail = localStorage.getItem("kb_auth_email") || "";
+const initialRole =
+  localStorage.getItem("kb_role") === "editor" && savedToken ? "editor" : "reader";
+
 const state = {
-  role: localStorage.getItem("kb_role") === "editor" ? "editor" : "reader",
+  role: initialRole,
+  authToken: savedToken,
+  authEmail: savedEmail,
   statusFilter: "published",
   searchQuery: "",
   selectedTag: "",
@@ -14,6 +21,8 @@ const state = {
 // DOM Elements
 const roleReaderBtn = document.getElementById("roleReaderBtn");
 const roleEditorBtn = document.getElementById("roleEditorBtn");
+const editorSessionBadge = document.getElementById("editorSessionBadge");
+const signOutBtn = document.getElementById("signOutBtn");
 const newArticleBtn = document.getElementById("newArticleBtn");
 const resetSeedBtn = document.getElementById("resetSeedBtn");
 const searchInput = document.getElementById("searchInput");
@@ -28,7 +37,7 @@ const articleDetailEl = document.getElementById("articleDetail");
 const bannerAlert = document.getElementById("bannerAlert");
 const toastEl = document.getElementById("toast");
 
-// Modal Elements
+// Article Modal Elements
 const articleModal = document.getElementById("articleModal");
 const modalTitle = document.getElementById("modalTitle");
 const closeModalBtn = document.getElementById("closeModalBtn");
@@ -42,6 +51,15 @@ const fieldTags = document.getElementById("fieldTags");
 const fieldSummary = document.getElementById("fieldSummary");
 const fieldContent = document.getElementById("fieldContent");
 const tagPreviewEl = document.getElementById("tagPreview");
+
+// Login Modal Elements
+const loginModal = document.getElementById("loginModal");
+const loginForm = document.getElementById("loginForm");
+const loginEmail = document.getElementById("loginEmail");
+const loginPassword = document.getElementById("loginPassword");
+const loginError = document.getElementById("loginError");
+const closeLoginModalBtn = document.getElementById("closeLoginModalBtn");
+const cancelLoginBtn = document.getElementById("cancelLoginBtn");
 
 let searchTimer = null;
 let toastTimer = null;
@@ -65,11 +83,23 @@ function clearBanner() {
   bannerAlert.textContent = "";
 }
 
+function clearAuthSession() {
+  state.authToken = "";
+  state.authEmail = "";
+  state.role = "reader";
+  localStorage.removeItem("kb_auth_token");
+  localStorage.removeItem("kb_auth_email");
+  localStorage.setItem("kb_role", "reader");
+}
+
 async function apiFetch(url, options = {}) {
   const headers = {
     "X-User-Role": state.role,
     ...(options.headers || {}),
   };
+  if (state.authToken && !headers["Authorization"]) {
+    headers["Authorization"] = `Bearer ${state.authToken}`;
+  }
   if (options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
@@ -87,6 +117,10 @@ async function apiFetch(url, options = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && url !== "/api/auth/login") {
+      clearAuthSession();
+      syncRoleUI();
+    }
     const err = new Error(
       typeof data?.detail === "string"
         ? data.detail
@@ -100,7 +134,7 @@ async function apiFetch(url, options = {}) {
 }
 
 function syncRoleUI() {
-  const isEditor = state.role === "editor";
+  const isEditor = state.role === "editor" && Boolean(state.authToken);
   roleReaderBtn.classList.toggle("active", !isEditor);
   roleEditorBtn.classList.toggle("active", isEditor);
 
@@ -108,6 +142,13 @@ function syncRoleUI() {
   resetSeedBtn.classList.toggle("hidden", !isEditor);
   statusTabs.classList.toggle("hidden", !isEditor);
   readerBadge.classList.toggle("hidden", isEditor);
+  signOutBtn.classList.toggle("hidden", !isEditor);
+  editorSessionBadge.classList.toggle("hidden", !isEditor);
+  if (isEditor) {
+    editorSessionBadge.textContent = state.authEmail
+      ? `Editor: ${state.authEmail}`
+      : "Editor signed in";
+  }
 
   if (!isEditor && state.statusFilter !== "published") {
     state.statusFilter = "published";
@@ -160,6 +201,9 @@ async function loadTagsAndArticles() {
     renderArticleDetail();
   } catch (err) {
     showBanner(err.message);
+    if (err.status === 401) {
+      openLoginModal();
+    }
   }
 }
 
@@ -190,6 +234,7 @@ function renderTags() {
 }
 
 function formatDate(iso) {
+  if (!iso) return "";
   try {
     return new Date(iso).toLocaleDateString(undefined, {
       year: "numeric",
@@ -291,17 +336,22 @@ function renderArticleList() {
 
     top.appendChild(h3);
     top.appendChild(badge);
+    card.appendChild(top);
 
-    const summary = document.createElement("p");
-    summary.className = "card-summary";
-    summary.textContent = article.summary;
+    const trimmedSummary = (article.summary || "").trim();
+    if (trimmedSummary) {
+      const summary = document.createElement("p");
+      summary.className = "card-summary";
+      summary.textContent = trimmedSummary;
+      card.appendChild(summary);
+    }
 
     const meta = document.createElement("div");
     meta.className = "card-meta";
 
     const tagsWrap = document.createElement("div");
     tagsWrap.className = "card-tags";
-    article.tags.forEach((tag) => {
+    (article.tags || []).forEach((tag) => {
       const pill = document.createElement("span");
       pill.className = "tag-pill";
       pill.textContent = `#${tag}`;
@@ -309,13 +359,13 @@ function renderArticleList() {
     });
 
     const authorDate = document.createElement("span");
-    authorDate.textContent = `${article.author_name} • ${formatDate(article.updated_at)}`;
+    const dateStr = formatDate(article.updated_at || article.created_at);
+    authorDate.textContent = dateStr
+      ? `${article.author_name} • ${dateStr}`
+      : article.author_name;
 
     meta.appendChild(tagsWrap);
     meta.appendChild(authorDate);
-
-    card.appendChild(top);
-    card.appendChild(summary);
     card.appendChild(meta);
     articleListEl.appendChild(card);
   });
@@ -336,7 +386,7 @@ function appendInlineFormattedText(parent, text) {
 
 function renderSafeContent(container, rawContent) {
   container.innerHTML = "";
-  const lines = rawContent.split(/\r?\n/);
+  const lines = (rawContent || "").split(/\r?\n/);
   let currentList = null;
 
   const flushList = () => {
@@ -421,7 +471,7 @@ function renderArticleDetail() {
   meta.className = "detail-meta";
   meta.innerHTML = `
     <span>Author: <strong></strong></span>
-    <span>Updated: ${formatDate(article.updated_at)}</span>
+    <span>Updated: ${formatDate(article.updated_at || article.created_at)}</span>
   `;
   meta.querySelector("strong").textContent = article.author_name;
   header.appendChild(meta);
@@ -429,7 +479,7 @@ function renderArticleDetail() {
   const tagsWrap = document.createElement("div");
   tagsWrap.className = "card-tags";
   tagsWrap.style.marginTop = "10px";
-  article.tags.forEach((tag) => {
+  (article.tags || []).forEach((tag) => {
     const pill = document.createElement("span");
     pill.className = "tag-pill";
     pill.textContent = `#${tag}`;
@@ -437,7 +487,7 @@ function renderArticleDetail() {
   });
   header.appendChild(tagsWrap);
 
-  if (state.role === "editor") {
+  if (state.role === "editor" && state.authToken) {
     const actions = document.createElement("div");
     actions.className = "detail-actions";
 
@@ -466,16 +516,19 @@ function renderArticleDetail() {
     header.appendChild(actions);
   }
 
-  const summaryBox = document.createElement("div");
-  summaryBox.className = "detail-summary";
-  summaryBox.textContent = article.summary;
+  articleDetailEl.appendChild(header);
+
+  const trimmedSummary = (article.summary || "").trim();
+  if (trimmedSummary) {
+    const summaryBox = document.createElement("div");
+    summaryBox.className = "detail-summary";
+    summaryBox.textContent = trimmedSummary;
+    articleDetailEl.appendChild(summaryBox);
+  }
 
   const contentBox = document.createElement("div");
   contentBox.className = "detail-content";
   renderSafeContent(contentBox, article.content);
-
-  articleDetailEl.appendChild(header);
-  articleDetailEl.appendChild(summaryBox);
   articleDetailEl.appendChild(contentBox);
 }
 
@@ -583,14 +636,14 @@ function openModal(article) {
     fieldTitle.value = article.title;
     fieldAuthor.value = article.author_name;
     fieldStatus.value = article.status;
-    fieldTags.value = article.tags.join(", ");
-    fieldSummary.value = article.summary;
+    fieldTags.value = (article.tags || []).join(", ");
+    fieldSummary.value = article.summary || "";
     fieldContent.value = article.content;
   } else {
     state.editingArticleId = null;
     modalTitle.textContent = "Create New Article";
     articleForm.reset();
-    fieldAuthor.value = "Alex Rivera";
+    fieldAuthor.value = state.authEmail || "Alex Rivera";
     fieldStatus.value = "published";
   }
   updateTagPreview();
@@ -601,6 +654,18 @@ function openModal(article) {
 function closeModal() {
   articleModal.classList.add("hidden");
   state.editingArticleId = null;
+}
+
+function openLoginModal() {
+  loginError.classList.add("hidden");
+  loginError.textContent = "";
+  loginForm.reset();
+  loginModal.classList.remove("hidden");
+  loginEmail.focus();
+}
+
+function closeLoginModal() {
+  loginModal.classList.add("hidden");
 }
 
 async function togglePublish(article) {
@@ -643,11 +708,66 @@ roleReaderBtn.addEventListener("click", () => {
   loadTagsAndArticles();
 });
 
-roleEditorBtn.addEventListener("click", () => {
-  state.role = "editor";
-  localStorage.setItem("kb_role", "editor");
+roleEditorBtn.addEventListener("click", async () => {
+  if (!state.authToken) {
+    openLoginModal();
+    return;
+  }
+  try {
+    const session = await apiFetch("/api/auth/me");
+    state.authEmail = session.email || state.authEmail;
+    state.role = "editor";
+    localStorage.setItem("kb_role", "editor");
+    syncRoleUI();
+    loadTagsAndArticles();
+  } catch {
+    openLoginModal();
+  }
+});
+
+signOutBtn.addEventListener("click", () => {
+  clearAuthSession();
   syncRoleUI();
+  showToast("Signed out of Editor mode.");
   loadTagsAndArticles();
+});
+
+closeLoginModalBtn.addEventListener("click", closeLoginModal);
+cancelLoginBtn.addEventListener("click", closeLoginModal);
+
+loginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  loginError.classList.add("hidden");
+  loginError.textContent = "";
+
+  const email = loginEmail.value.trim();
+  const password = loginPassword.value;
+  if (!email || !password) {
+    loginError.textContent = "Email and password are required.";
+    loginError.classList.remove("hidden");
+    return;
+  }
+
+  try {
+    const res = await apiFetch("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+    state.authToken = res.access_token;
+    state.authEmail = res.user?.email || email;
+    state.role = "editor";
+    localStorage.setItem("kb_auth_token", state.authToken);
+    localStorage.setItem("kb_auth_email", state.authEmail);
+    localStorage.setItem("kb_role", "editor");
+
+    closeLoginModal();
+    syncRoleUI();
+    showToast("Signed in as Editor.");
+    await loadTagsAndArticles();
+  } catch (err) {
+    loginError.textContent = err.message;
+    loginError.classList.remove("hidden");
+  }
 });
 
 document.querySelectorAll(".status-tab").forEach((tab) => {

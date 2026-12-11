@@ -7,9 +7,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.auth import sign_in_with_password, verify_editor_token
 from app.config import get_storage_backend, load_dotenv
 from app.database import get_connection, init_db, seed_sample_articles, sync_article_tags
-from app.schemas import ArticleCreate, ArticleOut, ArticleUpdate, TagOut
+from app.schemas import ArticleCreate, ArticleOut, ArticleUpdate, LoginRequest, TagOut
 from app.supabase_store import SupabaseStore
 
 load_dotenv()
@@ -27,7 +28,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Northstar Knowledge Base API",
     description="Standalone prototype for creating tagged articles and searching published content.",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -49,13 +50,30 @@ def get_current_role(
 
 def require_editor(
     role: Literal["reader", "editor"] = Depends(get_current_role),
-) -> Literal["reader", "editor"]:
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> dict:
     if role != "editor":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Editor role is required to perform this action.",
         )
-    return role
+    return verify_editor_token(authorization)
+
+
+def _verify_draft_or_all_access(
+    status_filter: str,
+    role: Literal["reader", "editor"],
+    authorization: str | None,
+) -> str | None:
+    if status_filter == "published":
+        return None
+    if role != "editor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Reader role can only search and view published articles.",
+        )
+    user = verify_editor_token(authorization)
+    return user["token"]
 
 
 def _row_to_article(conn, row) -> ArticleOut:
@@ -99,21 +117,31 @@ def health_check():
     }
 
 
+@app.post("/api/auth/login")
+def login_editor(payload: LoginRequest):
+    return sign_in_with_password(payload.email.strip(), payload.password)
+
+
+@app.get("/api/auth/me")
+def get_editor_session(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+):
+    user = verify_editor_token(authorization)
+    return {"id": user["id"], "email": user["email"]}
+
+
 @app.get("/api/tags", response_model=list[TagOut])
 def list_tags(
     status_filter: Literal["published", "draft", "all"] = Query(
         default="published", alias="status"
     ),
     role: Literal["reader", "editor"] = Depends(get_current_role),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ):
-    if status_filter != "published" and role != "editor":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only editors can view tags for draft or all articles.",
-        )
+    user_token = _verify_draft_or_all_access(status_filter, role, authorization)
 
     if get_storage_backend() == "supabase":
-        return SupabaseStore().list_tags(status_filter)
+        return SupabaseStore(user_token=user_token).list_tags(status_filter)
 
     with get_connection() as conn:
         if status_filter == "all":
@@ -151,15 +179,14 @@ def list_articles(
         default="published", alias="status"
     ),
     role: Literal["reader", "editor"] = Depends(get_current_role),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ):
-    if status_filter != "published" and role != "editor":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Reader role can only search and view published articles.",
-        )
+    user_token = _verify_draft_or_all_access(status_filter, role, authorization)
 
     if get_storage_backend() == "supabase":
-        return SupabaseStore().list_articles(q=q, tag=tag, status_filter=status_filter)
+        return SupabaseStore(user_token=user_token).list_articles(
+            q=q, tag=tag, status_filter=status_filter
+        )
 
     query_text = q.strip().lower()
     tag_text = tag.strip().lower()
@@ -212,9 +239,16 @@ def list_articles(
 def get_article(
     article_id: int,
     role: Literal["reader", "editor"] = Depends(get_current_role),
+    authorization: str | None = Header(default=None, alias="Authorization"),
 ):
     if get_storage_backend() == "supabase":
-        return SupabaseStore().get_article(article_id, role=role)
+        user_token = None
+        if role == "editor" and authorization:
+            user_token = verify_editor_token(authorization)["token"]
+        art = SupabaseStore(user_token=user_token).get_article(article_id, role=role)
+        if art.status != "published":
+            _verify_draft_or_all_access(art.status, role, authorization)
+        return art
 
     with get_connection() as conn:
         row = conn.execute(
@@ -222,11 +256,8 @@ def get_article(
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Article not found.")
-        if row["status"] != "published" and role != "editor":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Reader role cannot access unpublished draft articles.",
-            )
+        if row["status"] != "published":
+            _verify_draft_or_all_access(row["status"], role, authorization)
         return _row_to_article(conn, row)
 
 
@@ -234,11 +265,13 @@ def get_article(
     "/api/articles",
     response_model=ArticleOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_editor)],
 )
-def create_article(payload: ArticleCreate):
+def create_article(
+    payload: ArticleCreate,
+    editor: dict = Depends(require_editor),
+):
     if get_storage_backend() == "supabase":
-        return SupabaseStore().create_article(payload)
+        return SupabaseStore(user_token=editor["token"]).create_article(payload)
 
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
@@ -268,11 +301,16 @@ def create_article(payload: ArticleCreate):
 @app.patch(
     "/api/articles/{article_id}",
     response_model=ArticleOut,
-    dependencies=[Depends(require_editor)],
 )
-def update_article(article_id: int, payload: ArticleUpdate):
+def update_article(
+    article_id: int,
+    payload: ArticleUpdate,
+    editor: dict = Depends(require_editor),
+):
     if get_storage_backend() == "supabase":
-        return SupabaseStore().update_article(article_id, payload)
+        return SupabaseStore(user_token=editor["token"]).update_article(
+            article_id, payload
+        )
 
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
@@ -316,11 +354,13 @@ def update_article(article_id: int, payload: ArticleUpdate):
 @app.delete(
     "/api/articles/{article_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_editor)],
 )
-def delete_article(article_id: int):
+def delete_article(
+    article_id: int,
+    editor: dict = Depends(require_editor),
+):
     if get_storage_backend() == "supabase":
-        SupabaseStore().delete_article(article_id)
+        SupabaseStore(user_token=editor["token"]).delete_article(article_id)
         return None
 
     with get_connection() as conn:
@@ -339,11 +379,10 @@ def delete_article(article_id: int):
 @app.post(
     "/api/seed/reset",
     response_model=list[ArticleOut],
-    dependencies=[Depends(require_editor)],
 )
-def reset_seed_data():
+def reset_seed_data(editor: dict = Depends(require_editor)):
     if get_storage_backend() == "supabase":
-        return SupabaseStore().reset_seed_data()
+        return SupabaseStore(user_token=editor["token"]).reset_seed_data()
 
     with get_connection() as conn:
         conn.execute("DELETE FROM article_tags")

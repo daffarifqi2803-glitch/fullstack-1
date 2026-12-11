@@ -1,5 +1,4 @@
 import json
-import os
 import socket
 import threading
 import time
@@ -13,6 +12,8 @@ import uvicorn
 from app.database import init_db
 from app.main import app
 
+TEST_TOKEN = "test-verified-editor-jwt"
+
 
 def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -20,10 +21,19 @@ def _find_free_port() -> int:
         return s.getsockname()[1]
 
 
-def request_json(base_url: str, method: str, path: str, body=None, role: str = "reader"):
+def request_json(
+    base_url: str,
+    method: str,
+    path: str,
+    body=None,
+    role: str = "reader",
+    token: str | None = None,
+):
     url = f"{base_url}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"X-User-Role": role}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -41,6 +51,7 @@ def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_kb.db"
     monkeypatch.setenv("STORAGE_BACKEND", "sqlite")
     monkeypatch.setenv("KB_DB_PATH", str(db_file))
+    monkeypatch.setenv("TEST_EDITOR_TOKEN", TEST_TOKEN)
     init_db(db_file)
 
     port = _find_free_port()
@@ -64,7 +75,7 @@ def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     thread.join(timeout=3)
 
 
-def test_seeded_articles_and_reader_restrictions(live_server):
+def test_seeded_articles_and_role_auth_restrictions(live_server):
     base_url, _ = live_server
 
     code, articles = request_json(base_url, "GET", "/api/articles", role="reader")
@@ -72,11 +83,10 @@ def test_seeded_articles_and_reader_restrictions(live_server):
     assert len(articles) == 5
     assert all(a["status"] == "published" for a in articles)
 
-    # Reader cannot view drafts or all
+    # Reader cannot view drafts or create articles -> 403
     code, _ = request_json(base_url, "GET", "/api/articles?status=draft", role="reader")
     assert code == 403
 
-    # Reader cannot create articles
     code, _ = request_json(
         base_url,
         "POST",
@@ -93,11 +103,31 @@ def test_seeded_articles_and_reader_restrictions(live_server):
     )
     assert code == 403
 
+    # Editor without valid token -> 401 Unauthorized on drafts & writes
+    code, _ = request_json(base_url, "GET", "/api/articles?status=draft", role="editor")
+    assert code == 401
+
+    code, _ = request_json(
+        base_url,
+        "POST",
+        "/api/articles",
+        body={
+            "title": "Unauthenticated Editor Article",
+            "summary": "Missing Bearer token must be rejected.",
+            "content": "Editors must present a verified Supabase Auth token.",
+            "tags": ["security"],
+            "status": "published",
+            "author_name": "Alex Rivera",
+        },
+        role="editor",
+        token="invalid-token",
+    )
+    assert code == 401
+
 
 def test_create_tagged_article_and_search_published_content(live_server):
     base_url, db_file = live_server
 
-    # Editor creates a new tagged published article
     payload = {
         "title": "Zero Trust Webhook Verification",
         "summary": "How Northstar services validate HMAC signatures on incoming simulated webhook events.",
@@ -106,7 +136,14 @@ def test_create_tagged_article_and_search_published_content(live_server):
         "status": "published",
         "author_name": "Morgan Lee",
     }
-    code, created = request_json(base_url, "POST", "/api/articles", body=payload, role="editor")
+    code, created = request_json(
+        base_url,
+        "POST",
+        "/api/articles",
+        body=payload,
+        role="editor",
+        token=TEST_TOKEN,
+    )
     assert code == 201
     assert created["tags"] == ["api", "security", "webhooks"]
 
@@ -122,7 +159,7 @@ def test_create_tagged_article_and_search_published_content(live_server):
     assert len(tag_results) == 1
     assert tag_results[0]["title"] == "Zero Trust Webhook Verification"
 
-    # Simulate restart / reload: init_db should preserve created record
+    # Simulate restart / reload
     init_db(db_file)
     code, after_reload = request_json(base_url, "GET", "/api/articles?q=HMAC", role="reader")
     assert code == 200
@@ -132,7 +169,6 @@ def test_create_tagged_article_and_search_published_content(live_server):
 def test_invalid_inputs_are_rejected(live_server):
     base_url, _ = live_server
 
-    # Too short title, invalid tag, short content
     bad_payload = {
         "title": "Hi",
         "summary": "Short",
@@ -141,7 +177,14 @@ def test_invalid_inputs_are_rejected(live_server):
         "status": "published",
         "author_name": "A",
     }
-    code, err = request_json(base_url, "POST", "/api/articles", body=bad_payload, role="editor")
+    code, err = request_json(
+        base_url,
+        "POST",
+        "/api/articles",
+        body=bad_payload,
+        role="editor",
+        token=TEST_TOKEN,
+    )
     assert code == 422
     assert "detail" in err
 
@@ -149,17 +192,34 @@ def test_invalid_inputs_are_rejected(live_server):
 def test_empty_state_persists_after_deleting_all_articles(live_server):
     base_url, db_file = live_server
 
-    code, all_articles = request_json(base_url, "GET", "/api/articles?status=all", role="editor")
+    code, all_articles = request_json(
+        base_url,
+        "GET",
+        "/api/articles?status=all",
+        role="editor",
+        token=TEST_TOKEN,
+    )
     assert code == 200
     for art in all_articles:
-        del_code, _ = request_json(base_url, "DELETE", f"/api/articles/{art['id']}", role="editor")
+        del_code, _ = request_json(
+            base_url,
+            "DELETE",
+            f"/api/articles/{art['id']}",
+            role="editor",
+            token=TEST_TOKEN,
+        )
         assert del_code == 204
 
-    code, remaining = request_json(base_url, "GET", "/api/articles?status=all", role="editor")
+    code, remaining = request_json(
+        base_url,
+        "GET",
+        "/api/articles?status=all",
+        role="editor",
+        token=TEST_TOKEN,
+    )
     assert code == 200
     assert remaining == []
 
-    # Refresh / re-init should NOT re-seed over intentional empty state
     init_db(db_file)
     code, after_init = request_json(base_url, "GET", "/api/articles", role="reader")
     assert code == 200

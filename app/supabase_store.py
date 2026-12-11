@@ -13,10 +13,11 @@ from app.schemas import ArticleCreate, ArticleOut, ArticleUpdate, TagOut
 
 
 class SupabaseStore:
-    def __init__(self) -> None:
+    def __init__(self, user_token: str | None = None) -> None:
         self.base_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
         self.publishable_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
         self.secret_key = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+        self.user_token = user_token
 
     def _is_placeholder(self, value: str) -> bool:
         return (
@@ -32,16 +33,23 @@ class SupabaseStore:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="SUPABASE_URL is not configured.",
             )
+
         has_secret = not self._is_placeholder(self.secret_key)
         has_pub = not self._is_placeholder(self.publishable_key)
 
+        # Authenticated Editor with verified Supabase Auth JWT + publishable key
+        if self.user_token and has_pub:
+            return {
+                "apikey": self.publishable_key,
+                "Authorization": f"Bearer {self.user_token}",
+                "Content-Type": "application/json",
+                "Prefer": "return=representation",
+            }
+
         if write and not has_secret:
             raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    "SUPABASE_SECRET_KEY in .env is missing or still a placeholder. "
-                    "Paste your real secret key from Supabase Dashboard -> Project Settings -> API Keys."
-                ),
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Supabase Auth login is required for Editor write operations.",
             )
 
         key = self.secret_key if (write or has_secret) else self.publishable_key
@@ -56,8 +64,6 @@ class SupabaseStore:
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
-        # Legacy JWT keys (anon/service_role) require Authorization: Bearer <jwt>;
-        # new sb_publishable_* / sb_secret_* keys use the apikey header only.
         if key.count(".") == 2:
             headers["Authorization"] = f"Bearer {key}"
         return headers
@@ -96,14 +102,16 @@ class SupabaseStore:
 
     @staticmethod
     def _to_article_out(row: dict[str, Any]) -> ArticleOut:
-        rel = row.get("article_tags") or []
+        raw_tags = row.get("tags") or []
         tags = sorted(
             {
-                item["tags"]["name"]
-                for item in rel
-                if isinstance(item, dict) and item.get("tags") and item["tags"].get("name")
+                str(t).strip().lower()
+                for t in raw_tags
+                if isinstance(t, str) and t.strip()
             }
         )
+        created_at = row.get("created_at") or ""
+        updated_at = row.get("updated_at") or created_at
         return ArticleOut(
             id=row["id"],
             title=row.get("title") or "Untitled",
@@ -111,44 +119,15 @@ class SupabaseStore:
             content=row.get("content") or "",
             tags=tags,
             status=row.get("status") or "published",
-            author_name=row.get("author_name") or "Unknown",
-            created_at=row.get("created_at") or "",
-            updated_at=row.get("updated_at") or "",
+            author_name=row.get("author_name") or "Alex Rivera",
+            created_at=created_at,
+            updated_at=updated_at,
         )
-
-    def _sync_tags(self, article_id: int, tags: list[str]) -> None:
-        self._request(
-            "DELETE",
-            f"article_tags?article_id=eq.{article_id}",
-            write=True,
-        )
-        for tag_name in tags:
-            existing = self._request(
-                "GET",
-                f"tags?select=id,name&name=eq.{urllib.parse.quote(tag_name)}",
-                write=True,
-            )
-            if existing:
-                tag_id = existing[0]["id"]
-            else:
-                created = self._request(
-                    "POST",
-                    "tags",
-                    body={"name": tag_name},
-                    write=True,
-                )
-                tag_id = created[0]["id"]
-            self._request(
-                "POST",
-                "article_tags",
-                body={"article_id": article_id, "tag_id": tag_id},
-                write=True,
-            )
 
     def list_articles(
         self, q: str, tag: str, status_filter: str
     ) -> list[ArticleOut]:
-        params = ["select=*,article_tags(tags(name))", "order=updated_at.desc,id.desc"]
+        params = ["select=*", "order=created_at.desc,id.desc"]
         if status_filter != "all":
             params.append(f"status=eq.{urllib.parse.quote(status_filter)}")
 
@@ -191,7 +170,7 @@ class SupabaseStore:
     def get_article(self, article_id: int, role: str) -> ArticleOut:
         rows = self._request(
             "GET",
-            f"articles?select=*,article_tags(tags(name))&id=eq.{article_id}",
+            f"articles?select=*&id=eq.{article_id}",
             write=(role == "editor"),
         )
         if not rows:
@@ -213,6 +192,7 @@ class SupabaseStore:
                 "title": payload.title,
                 "summary": payload.summary,
                 "content": payload.content,
+                "tags": payload.tags,
                 "status": payload.status,
                 "author_name": payload.author_name,
                 "created_at": now,
@@ -220,9 +200,7 @@ class SupabaseStore:
             },
             write=True,
         )
-        article_id = created[0]["id"]
-        self._sync_tags(article_id, payload.tags)
-        return self.get_article(article_id, role="editor")
+        return self._to_article_out(created[0])
 
     def update_article(self, article_id: int, payload: ArticleUpdate) -> ArticleOut:
         updates = payload.model_dump(exclude_unset=True)
@@ -232,17 +210,14 @@ class SupabaseStore:
                 detail="At least one field must be provided for update.",
             )
         self.get_article(article_id, role="editor")
-        tags = updates.pop("tags", None)
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        self._request(
+        updated = self._request(
             "PATCH",
             f"articles?id=eq.{article_id}",
             body=updates,
             write=True,
         )
-        if tags is not None:
-            self._sync_tags(article_id, tags)
-        return self.get_article(article_id, role="editor")
+        return self._to_article_out(updated[0])
 
     def delete_article(self, article_id: int) -> None:
         self.get_article(article_id, role="editor")

@@ -18,6 +18,11 @@
       </div>
 
       <div class="topbar-actions">
+        <span id="editorSessionBadge" class="reader-badge hidden"></span>
+        <button type="button" id="signOutBtn" class="btn btn-secondary btn-sm hidden">
+          Sign Out
+        </button>
+
         <div class="role-switcher" role="group" aria-label="Simulated Role Switcher">
           <span class="role-label">Role:</span>
           <button type="button" id="roleReaderBtn" class="role-btn active" data-role="reader">
@@ -154,6 +159,34 @@
         <div class="modal-footer">
           <button type="button" id="cancelModalBtn" class="btn btn-secondary">Cancel</button>
           <button type="submit" id="saveArticleBtn" class="btn btn-primary">Save Article</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Editor Login Modal -->
+  <div id="loginModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+    <div class="modal-card" style="max-width: 440px;">
+      <div class="modal-header">
+        <h2 id="loginModalTitle">Editor Sign In (Supabase Auth)</h2>
+        <button type="button" id="closeLoginModalBtn" class="icon-btn" aria-label="Close login modal">&times;</button>
+      </div>
+      <form id="loginForm" style="padding: 18px 20px;" novalidate>
+        <div id="loginError" class="alert alert-error hidden"></div>
+        <p style="margin: 0 0 14px; font-size: 0.88rem; color: var(--text-muted);">
+          Sign in with your Supabase Auth account to create, edit, or view draft articles.
+        </p>
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label for="loginEmail">Email <span class="req">*</span></label>
+          <input type="email" id="loginEmail" required placeholder="editor@example.com" />
+        </div>
+        <div class="form-group" style="margin-bottom: 16px;">
+          <label for="loginPassword">Password <span class="req">*</span></label>
+          <input type="password" id="loginPassword" required placeholder="••••••••" />
+        </div>
+        <div class="modal-footer" style="margin-top: 0;">
+          <button type="button" id="cancelLoginBtn" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary">Sign In</button>
         </div>
       </form>
     </div>
